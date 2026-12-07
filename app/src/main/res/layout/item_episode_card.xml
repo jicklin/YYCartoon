@@ -1,22 +1,32 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/episodeCard"
-    android:layout_width="228dp"
-    android:layout_height="88dp"
-    android:background="@drawable/library_card_focus"
+    android:layout_width="match_parent"
+    android:layout_height="@dimen/picker_episode_height"
+    android:background="@drawable/library_card_surface"
     android:clickable="true"
-    android:focusable="true">
+    android:focusable="true"
+    android:foreground="@drawable/library_card_focus">
+
+    <ImageView
+        android:id="@+id/episodePoster"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:scaleType="centerCrop" />
 
     <TextView
         android:id="@+id/episodeNameText"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="@drawable/library_title_scrim"
         android:ellipsize="end"
-        android:gravity="center_vertical"
+        android:gravity="bottom"
         android:maxLines="2"
         android:paddingStart="14dp"
-        android:paddingTop="8dp"
-        android:paddingEnd="42dp"
-        android:paddingBottom="26dp"
+        android:paddingTop="24dp"
+        android:paddingEnd="14dp"
+        android:paddingBottom="7dp"
         android:textColor="@color/text_primary"
         android:textSize="16sp"
         android:textStyle="bold" />
@@ -37,7 +47,7 @@
         android:id="@+id/episodePlayCountText"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom|end"
+        android:layout_gravity="top|start"
         android:layout_margin="9dp"
         android:background="@drawable/library_badge"
         android:maxLines="1"

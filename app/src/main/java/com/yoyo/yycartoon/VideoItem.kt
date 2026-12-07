@@ -9,14 +9,18 @@ data class VideoItem(
     val displayName: String,
     val showName: String = DEFAULT_SHOW,
     val season: String = DEFAULT_SEASON,
-    val relativePath: String = ""
+    val relativePath: String = "",
+    val subtitleUri: Uri? = null,
+    val posterUri: Uri? = null
 ) : Parcelable {
     constructor(parcel: Parcel) : this(
         parcel.readParcelable(Uri::class.java.classLoader) ?: Uri.EMPTY,
         parcel.readString().orEmpty(),
         parcel.readString().orEmpty().ifEmpty { DEFAULT_SHOW },
         parcel.readString().orEmpty().ifEmpty { DEFAULT_SEASON },
-        parcel.readString().orEmpty()
+        parcel.readString().orEmpty(),
+        parcel.readParcelable(Uri::class.java.classLoader),
+        parcel.readParcelable(Uri::class.java.classLoader)
     )
 
     override fun describeContents(): Int = 0
@@ -27,6 +31,8 @@ data class VideoItem(
         parcel.writeString(showName)
         parcel.writeString(season)
         parcel.writeString(relativePath)
+        parcel.writeParcelable(subtitleUri, flags)
+        parcel.writeParcelable(posterUri, flags)
     }
 
     companion object {

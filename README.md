@@ -11,6 +11,7 @@
 - 选集播放：先选动画、季、集；从选中集开始按顺序自动连播。
 - 继续播放：首页可从上次播放位置继续；中断的集每 5 秒保存一次进度。
 - 播放控制：左右键快进/后退 10 秒，确认键暂停/继续；1.8 秒内按两次返回键会保存进度并回到选片页面。
+- 字幕：优先选择可用的中文字幕，也能播放其他内嵌字幕；播放中按遥控器上键开关。
 - 每日额度：默认每天最多 4 集，可调 1-12 集；一集完整播放结束才计入一集，额度用完自动结束。
 - 观看记录：完整看完的集显示 `✓`，有断点的集显示 `▶`。
 - 家长中心：设置 4-6 位密码，管理每日额度、重建索引、重置当天额度、清空记录和断点。
@@ -39,6 +40,41 @@ Cartoons/
 - 第三层：视频文件
 - 支持更深子目录，但仍按第二层的季归组。
 - 支持扩展名：`mp4`、`mkv`、`avi`、`mov`、`webm`、`m4v`、`3gp`、`ts`。
+- 外挂字幕和视频放在同一目录，例如 `第01集.mp4` 配 `第01集.srt` 或 `第01集.zh.srt`。支持 `srt`、`vtt`、`ass`、`ssa`、`ttml`，SRT 建议用 UTF-8 保存。无法选择目录、只能用系统媒体库的电视可能无法读取外挂字幕，此时可使用带内嵌字幕的视频。
+
+## 电脑预生成海报墙和索引
+
+电视性能较弱时，建议在电脑上完成扫描和抽帧。脚本会在硬盘根目录生成：
+
+- `.yycartoon-index.db`：电视直接读取的 SQLite 索引。
+- `.yycartoon-posters/`：每个视频一张 480×270 JPEG 海报。
+
+电脑需要 Python 3 和 ffmpeg；macOS 可安装：
+
+```bash
+brew install ffmpeg
+```
+
+假设移动硬盘的动画片根目录是 `/Volumes/移动硬盘/Cartoons`：
+
+```bash
+python3 tools/generate_cartoon_library.py "/Volumes/移动硬盘/Cartoons"
+```
+
+常用参数：
+
+```bash
+python3 tools/generate_cartoon_library.py "/Volumes/移动硬盘/Cartoons" --workers 8
+python3 tools/generate_cartoon_library.py "/Volumes/移动硬盘/Cartoons" --overwrite-posters
+python3 tools/generate_cartoon_library.py "/Volumes/移动硬盘/Cartoons" --clean-posters
+```
+
+- 新增视频后重新运行同一命令；默认已有海报不会重复生成。
+- `--workers 8` 表示电脑并发抽取 8 张海报，速度更快。
+- `--overwrite-posters` 强制重新生成所有海报。
+- `--clean-posters` 清理不再被视频引用的旧海报。
+- 不要只复制 `.yycartoon-index.db`；海报目录必须和视频一起留在硬盘中。
+- 电视上选择同一个动画片根目录后，会导入索引并显示真实海报。手机或电视重建索引也会尽量保留这些海报。
 
 ## 安装
 

@@ -15,8 +15,10 @@ import java.util.Locale
 
 object VideoLibrary {
     private val videoExtensions = setOf("mp4", "mkv", "avi", "mov", "webm", "m4v", "3gp", "ts")
+    private val subtitleExtensions = setOf("srt", "vtt", "ass", "ssa", "ttml")
     private const val INDEX_FILE_NAME = ".yycartoon-index.db"
-    private const val INDEX_SCHEMA_VERSION = 2
+    private const val POSTER_DIRECTORY_NAME = ".yycartoon-posters"
+    private const val INDEX_SCHEMA_VERSION = 4
 
     data class IndexResult(
         val videos: List<VideoItem>,
@@ -31,9 +33,12 @@ object VideoLibrary {
 
         if (!forceRebuild) {
             val localFile = localIndexFile(context, treeUri)
-            readIndex(localFile, treeUri)?.let { return it }
+            readIndex(localFile, treeUri, root)?.let { return it }
             if (importUsbIndex(context, root, localFile)) {
-                readIndex(localFile, treeUri)?.let { return it }
+                readIndex(localFile, treeUri, root)?.let { imported ->
+                    writeIndex(context, treeUri, imported.videos)
+                    return imported.copy(savedToUsb = true)
+                }
             }
         }
         return rebuildIndex(context, treeUri, root)
@@ -55,6 +60,7 @@ object VideoLibrary {
             )
         }
         val videos = mutableListOf<VideoItem>()
+        val subtitles = runCatching { loadSubtitlesFromMediaStore(context) }.getOrDefault(emptyMap())
         context.contentResolver.query(
             collection,
             projection,
@@ -86,7 +92,8 @@ object VideoLibrary {
                         displayName = displayName,
                         showName = showName,
                         season = season,
-                        relativePath = folderPath + displayName
+                        relativePath = folderPath + displayName,
+                        subtitleUri = subtitles[subtitleKey(folderPath, displayName)]
                     )
                 )
             }
@@ -127,7 +134,12 @@ object VideoLibrary {
     private fun rebuildIndex(context: Context, treeUri: Uri, root: DocumentFile): IndexResult {
         val videos = mutableListOf<VideoItem>()
         collectVideos(root, videos, 0)
-        val sorted = sortVideos(videos)
+        val filesByRelativePath = collectFilesByRelativePath(root)
+        val videosWithPosters = videos.map { video ->
+            val posterRelativePath = "$POSTER_DIRECTORY_NAME/${stablePosterName(video.relativePath)}.jpg"
+            video.copy(posterUri = filesByRelativePath[posterRelativePath]?.uri)
+        }
+        val sorted = sortVideos(videosWithPosters)
         val localFile = writeIndex(context, treeUri, sorted)
         val savedToUsb = exportIndexToUsb(context, root, localFile)
         return IndexResult(sorted, showsFor(sorted), false, savedToUsb)
@@ -142,7 +154,15 @@ object VideoLibrary {
         parentPath: String = ""
     ) {
         if (depth > 6) return
-        directory.listFiles().forEach { file ->
+        val files = directory.listFiles()
+        val subtitles = files.mapNotNull { file ->
+            val name = file.name ?: return@mapNotNull null
+            val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            if (!file.isFile || extension !in subtitleExtensions) return@mapNotNull null
+            subtitleKey(parentPath, subtitleBaseName(name)) to file.uri
+        }.toMap()
+
+        files.forEach { file ->
             val name = file.name.orEmpty()
             when {
                 file.isDirectory -> {
@@ -164,7 +184,8 @@ object VideoLibrary {
                             displayName = name.removeExtension(),
                             showName = showName,
                             season = season,
-                            relativePath = parentPath + name
+                            relativePath = parentPath + name,
+                            subtitleUri = subtitles[subtitleKey(parentPath, name.removeExtension())]
                         )
                     )
                 }
@@ -205,14 +226,16 @@ object VideoLibrary {
                     season TEXT NOT NULL,
                     relative_path TEXT NOT NULL UNIQUE,
                     display_name TEXT NOT NULL,
-                    uri TEXT NOT NULL
+                    uri TEXT NOT NULL,
+                    subtitle_uri TEXT,
+                    poster_path TEXT
                 )
                 """.trimIndent()
             )
             database.execSQL("CREATE INDEX index_videos_show_season ON videos(show_name, season)")
             database.beginTransaction()
             val statement = database.compileStatement(
-                "INSERT INTO videos(show_name, season, relative_path, display_name, uri) VALUES(?, ?, ?, ?, ?)"
+                "INSERT INTO videos(show_name, season, relative_path, display_name, uri, subtitle_uri, poster_path) VALUES(?, ?, ?, ?, ?, ?, ?)"
             )
             videos.forEach { video ->
                 statement.bindString(1, video.showName)
@@ -220,6 +243,16 @@ object VideoLibrary {
                 statement.bindString(3, video.relativePath)
                 statement.bindString(4, video.displayName)
                 statement.bindString(5, video.uri.toString())
+                if (video.subtitleUri == null) {
+                    statement.bindNull(6)
+                } else {
+                    statement.bindString(6, video.subtitleUri.toString())
+                }
+                if (video.posterUri == null) {
+                    statement.bindNull(7)
+                } else {
+                    statement.bindString(7, video.posterUri.toString())
+                }
                 statement.executeInsert()
             }
             database.setTransactionSuccessful()
@@ -255,7 +288,7 @@ object VideoLibrary {
         }.getOrDefault(false)
     }
 
-    private fun readIndex(databaseFile: File, treeUri: Uri): IndexResult? {
+    private fun readIndex(databaseFile: File, treeUri: Uri, root: DocumentFile): IndexResult? {
         if (!databaseFile.isFile) return null
         return runCatching {
             SQLiteDatabase.openDatabase(
@@ -270,13 +303,25 @@ object VideoLibrary {
                 ).use { cursor ->
                     if (!cursor.moveToFirst()) null else cursor.getString(0)
                 }
-                if (metadata != treeUri.toString()) return@use null
+                if (!metadata.isNullOrBlank() && metadata != treeUri.toString()) return@use null
+                val filesByRelativePath by lazy { collectFilesByRelativePath(root) }
+                val subtitlesByName by lazy {
+                    filesByRelativePath.entries.mapNotNull { (path, file) ->
+                        if (path.substringAfterLast('.', "").lowercase(Locale.ROOT) !in subtitleExtensions) {
+                            return@mapNotNull null
+                        }
+                        val folder = path.substringBeforeLast('/', "")
+                        subtitleKey(folder, subtitleBaseName(path.substringAfterLast('/'))) to file.uri
+                    }.toMap()
+                }
                 val videos = database.rawQuery(
-                    "SELECT uri, display_name, show_name, season, relative_path FROM videos",
+                    "SELECT display_name, show_name, season, relative_path, subtitle_uri, poster_path FROM videos",
                     null
                 ).use { cursor ->
                     buildList {
-                        while (cursor.moveToNext()) add(cursor.toVideoItem())
+                        while (cursor.moveToNext()) {
+                            cursor.toVideoItem(filesByRelativePath, subtitlesByName)?.let(::add)
+                        }
                     }
                 }
                 IndexResult(sortVideos(videos), showsFor(videos), true, true)
@@ -288,14 +333,130 @@ object VideoLibrary {
         return videos.map { it.showName }.distinct().sortedWith(naturalOrder())
     }
 
-    private fun Cursor.toVideoItem(): VideoItem {
-        return VideoItem(
-            uri = Uri.parse(getString(0) ?: Uri.EMPTY.toString()),
-            displayName = getString(1).orEmpty(),
-            showName = getString(2).orEmpty().ifEmpty { VideoItem.DEFAULT_SHOW },
-            season = getString(3).orEmpty().ifEmpty { VideoItem.DEFAULT_SEASON },
-            relativePath = getString(4).orEmpty()
+    private fun Cursor.toVideoItem(
+        filesByRelativePath: Map<String, DocumentFile>,
+        subtitlesByName: Map<String, Uri>
+    ): VideoItem? {
+        val relativePath = getString(3).orEmpty()
+        val videoUri = filesByRelativePath[relativePath]?.uri ?: return null
+        val key = subtitleKey(
+            relativePath.substringBeforeLast('/', ""),
+            relativePath.substringAfterLast('/').removeExtension()
         )
+        return VideoItem(
+            uri = videoUri,
+            displayName = getString(0).orEmpty(),
+            showName = getString(1).orEmpty().ifEmpty { VideoItem.DEFAULT_SHOW },
+            season = getString(2).orEmpty().ifEmpty { VideoItem.DEFAULT_SEASON },
+            relativePath = relativePath,
+            subtitleUri = getString(4)?.let { filesByRelativePath[it]?.uri } ?: subtitlesByName[key],
+            posterUri = getString(5)?.let { resolveIndexedUri(it, filesByRelativePath) }
+        )
+    }
+
+    private fun resolveIndexedUri(value: String, filesByRelativePath: Map<String, DocumentFile>): Uri? {
+        return if (value.startsWith("content://") || value.startsWith("file://")) {
+            Uri.parse(value)
+        } else {
+            filesByRelativePath[value]?.uri
+        }
+    }
+
+    private fun stablePosterName(relativePath: String): String {
+        return MessageDigest.getInstance("SHA-256")
+            .digest(relativePath.toByteArray(Charsets.UTF_8))
+            .joinToString("") { byte -> "%02x".format(byte) }
+    }
+
+    private fun collectFilesByRelativePath(root: DocumentFile): Map<String, DocumentFile> {
+        val files = mutableMapOf<String, DocumentFile>()
+
+        fun visit(directory: DocumentFile, parentPath: String, depth: Int) {
+            if (depth > 6) return
+            directory.listFiles().forEach { file ->
+                val name = file.name ?: return@forEach
+                val path = parentPath + name
+                if (file.isDirectory) {
+                    visit(file, "$path/", depth + 1)
+                } else {
+                    files[path] = file
+                }
+            }
+        }
+
+        visit(root, "", 0)
+        return files
+    }
+
+    private fun loadSubtitlesFromMediaStore(context: Context): Map<String, Uri> {
+        val collection = MediaStore.Files.getContentUri("external")
+        val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            arrayOf(
+                MediaStore.Files.FileColumns._ID,
+                MediaStore.Files.FileColumns.DISPLAY_NAME,
+                MediaStore.Files.FileColumns.RELATIVE_PATH
+            )
+        } else {
+            arrayOf(
+                MediaStore.Files.FileColumns._ID,
+                MediaStore.Files.FileColumns.DISPLAY_NAME,
+                MediaStore.Files.FileColumns.DATA
+            )
+        }
+        val selection = subtitleExtensions.joinToString(" OR ") { extension ->
+            "LOWER(${MediaStore.Files.FileColumns.DISPLAY_NAME}) LIKE '%.$extension'"
+        }
+        return context.contentResolver.query(
+            collection,
+            projection,
+            selection,
+            null,
+            null
+        )?.use { cursor ->
+            buildMap {
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(0)
+                    val displayName = cursor.getString(1) ?: continue
+                    val rawFolder = cursor.getString(2).orEmpty()
+                    val folder = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                        rawFolder.substringBeforeLast("/")
+                    } else {
+                        rawFolder
+                    }
+                    val baseName = subtitleBaseName(displayName)
+                    if (baseName.isEmpty()) continue
+                    put(
+                        subtitleKey(folder, baseName),
+                        ContentUris.withAppendedId(collection, id)
+                    )
+                }
+            }
+        }.orEmpty()
+    }
+
+    private fun subtitleKey(folderPath: String, baseName: String): String {
+        val normalizedFolder = folderPath.trimEnd('/', File.separatorChar)
+        return "${normalizedFolder.lowercase(Locale.ROOT)}|${baseName.lowercase(Locale.ROOT)}"
+    }
+
+    private fun subtitleBaseName(fileName: String): String {
+        var baseName = fileName.removeExtension()
+        listOf(
+            ".zh-cn",
+            ".zh-hans",
+            ".zh-hant",
+            ".zh-tw",
+            ".zh",
+            ".chs",
+            ".cht",
+            ".chi",
+            ".cn"
+        ).forEach { suffix ->
+            if (baseName.endsWith(suffix, ignoreCase = true)) {
+                baseName = baseName.dropLast(suffix.length)
+            }
+        }
+        return baseName
     }
 
     private fun localIndexFile(context: Context, treeUri: Uri): File {

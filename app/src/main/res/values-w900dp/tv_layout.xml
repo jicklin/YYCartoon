@@ -1,0 +1,13 @@
+<resources>
+    <dimen name="tv_page_gutter">34dp</dimen>
+    <dimen name="tv_page_inset">26dp</dimen>
+    <dimen name="tv_section_gap">24dp</dimen>
+    <dimen name="tv_item_gap">14dp</dimen>
+    <dimen name="home_avatar_size">84dp</dimen>
+    <dimen name="home_title_size">42sp</dimen>
+    <dimen name="home_card_title_size">26sp</dimen>
+    <dimen name="picker_show_width">192dp</dimen>
+    <dimen name="picker_show_height">104dp</dimen>
+    <dimen name="picker_episode_height">130dp</dimen>
+    <integer name="picker_episode_columns">3</integer>
+</resources>

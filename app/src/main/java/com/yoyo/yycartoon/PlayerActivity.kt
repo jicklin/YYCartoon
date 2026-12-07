@@ -3,18 +3,32 @@ package com.yoyo.yycartoon
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.view.KeyEvent
 import android.view.View
 import android.widget.TextView
 import android.widget.Toast
-import android.widget.VideoView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 class PlayerActivity : AppCompatActivity() {
-    private lateinit var videoView: VideoView
+    private lateinit var playerView: PlayerView
+    private lateinit var player: ExoPlayer
     private lateinit var playerTitle: TextView
     private lateinit var playerProgress: TextView
+    private lateinit var subtitleStatus: TextView
     private lateinit var announcement: TextView
     private lateinit var donePanel: View
     private lateinit var doneMessage: TextView
@@ -43,6 +57,8 @@ class PlayerActivity : AppCompatActivity() {
     private var parentHoldStart = 0L
     private var parentHoldRunnable = Runnable {}
     private var lastBackPressTime = 0L
+    private var subtitlesEnabled = true
+    private var subtitleTrackHasLoaded = false
     private var speechCoach: SpeechCoach? = null
     private lateinit var watchHistory: WatchHistory
 
@@ -50,30 +66,24 @@ class PlayerActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_player)
         bindViews()
+        watchHistory = WatchHistory(getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE))
+        subtitlesEnabled = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+            .getBoolean(SUBTITLES_ENABLED, true)
+        speechCoach = SpeechCoach(this) { }
+        initializePlayer()
         playlist = intent?.getParcelableArrayListExtra(MainActivity.EXTRA_PLAYLIST) ?: mutableListOf()
         if (playlist.isEmpty()) {
             finish()
             return
         }
-        watchHistory = WatchHistory(getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE))
-        speechCoach = SpeechCoach(this) { }
-        videoView.setOnPreparedListener {
-            if (resumePosition > 0) videoView.seekTo(resumePosition)
-            videoView.start()
-        }
-        videoView.setOnCompletionListener { playNextAfterCompletion() }
-        videoView.setOnErrorListener { _, what, extra ->
-            Toast.makeText(this, "播放失败：$what/$extra", Toast.LENGTH_LONG).show()
-            playNextAfterError()
-            true
-        }
         playCurrent()
     }
 
     private fun bindViews() {
-        videoView = findViewById(R.id.videoView)
+        playerView = findViewById(R.id.videoView)
         playerTitle = findViewById(R.id.playerTitle)
         playerProgress = findViewById(R.id.playerProgress)
+        subtitleStatus = findViewById(R.id.subtitleStatus)
         announcement = findViewById(R.id.announcement)
         donePanel = findViewById(R.id.donePanel)
         doneMessage = findViewById(R.id.doneMessage)
@@ -87,6 +97,38 @@ class PlayerActivity : AppCompatActivity() {
         )
     }
 
+    private fun initializePlayer() {
+        player = ExoPlayer.Builder(this).build()
+        playerView.player = player
+        applySubtitleSelection()
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    playNextAfterCompletion()
+                } else if (playbackState == Player.STATE_READY) {
+                    subtitleTrackHasLoaded = true
+                    updateSubtitleStatus()
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                if (currentVideo == null || tracks.isEmpty) return
+                subtitleTrackHasLoaded = true
+                selectFallbackSubtitle(tracks)
+                updateSubtitleStatus(tracks)
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                Toast.makeText(
+                    this@PlayerActivity,
+                    getString(R.string.playback_failed, error.errorCodeName),
+                    Toast.LENGTH_LONG
+                ).show()
+                playNextAfterError()
+            }
+        })
+    }
+
     private fun playCurrent() {
         if (finished || currentIndex >= playlist.size) {
             finishSession()
@@ -95,6 +137,9 @@ class PlayerActivity : AppCompatActivity() {
         saveCurrentPosition()
         val video = playlist[currentIndex]
         currentVideo = video
+        subtitleTrackHasLoaded = false
+        subtitleStatus.visibility = View.GONE
+        applySubtitleSelection()
         resumePosition = watchHistory.getSavedPosition(video)
         watchHistory.setLastPlayed(video)
         playerTitle.text = video.displayName
@@ -117,20 +162,84 @@ class PlayerActivity : AppCompatActivity() {
         mainHandler.removeCallbacks(announcementRemoval)
         announcementRemoval = Runnable { announcement.visibility = View.GONE }
         mainHandler.postDelayed(announcementRemoval, ANNOUNCEMENT_DURATION)
-        videoView.setVideoURI(video.uri)
-        videoView.requestFocus()
+        player.setMediaItem(buildMediaItem(video), resumePosition.toLong())
+        player.prepare()
+        player.playWhenReady = true
+        playerView.requestFocus()
         mainHandler.removeCallbacks(saveProgressRunnable)
         mainHandler.postDelayed(saveProgressRunnable, SAVE_PROGRESS_INTERVAL_MS)
+    }
+
+    private fun buildMediaItem(video: VideoItem): MediaItem {
+        val subtitleUri = video.subtitleUri ?: return MediaItem.fromUri(video.uri)
+        val mimeType = subtitleMimeType(subtitleUri) ?: return MediaItem.fromUri(video.uri)
+        val subtitle = MediaItem.SubtitleConfiguration.Builder(subtitleUri)
+            .setMimeType(mimeType)
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .setLabel(getString(R.string.external_subtitle_label))
+            .build()
+        return MediaItem.Builder()
+            .setUri(video.uri)
+            .setSubtitleConfigurations(listOf(subtitle))
+            .build()
+    }
+
+    private fun subtitleMimeType(uri: Uri): String? {
+        fun forName(name: String?): String? = when (name?.substringAfterLast('.', "")?.lowercase(Locale.ROOT)) {
+            "srt" -> MimeTypes.APPLICATION_SUBRIP
+            "vtt" -> MimeTypes.TEXT_VTT
+            "ass", "ssa" -> MimeTypes.TEXT_SSA
+            "ttml" -> MimeTypes.APPLICATION_TTML
+            else -> null
+        }
+        return forName(uri.lastPathSegment) ?: runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor -> if (cursor.moveToFirst()) forName(cursor.getString(0)) else null }
+        }.getOrNull()
+    }
+
+    private fun applySubtitleSelection() {
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
+            .setPreferredTextLanguages("zh", "zh-CN", "zh-TW")
+            .setSelectUndeterminedTextLanguage(true)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .build()
+    }
+
+    private fun selectFallbackSubtitle(tracks: Tracks) {
+        if (!subtitlesEnabled || tracks.isTypeSelected(C.TRACK_TYPE_TEXT)) return
+        if (player.trackSelectionParameters.overrides.values.any { it.type == C.TRACK_TYPE_TEXT }) return
+        val group = tracks.groups.firstOrNull { candidate ->
+            candidate.type == C.TRACK_TYPE_TEXT && candidate.isSupported
+        } ?: return
+        val track = (0 until group.length).firstOrNull { group.isTrackSupported(it) } ?: return
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, track))
+            .build()
+    }
+
+    private fun updateSubtitleStatus(tracks: Tracks = player.currentTracks) {
+        if (!subtitleTrackHasLoaded || currentVideo == null) return
+        subtitleStatus.visibility = View.VISIBLE
+        subtitleStatus.setText(when {
+            !tracks.isTypeSupported(C.TRACK_TYPE_TEXT) -> R.string.subtitle_unavailable
+            subtitlesEnabled -> R.string.subtitle_enabled
+            else -> R.string.subtitle_disabled
+        })
     }
 
     private fun playNextAfterCompletion() {
         if (finished) return
         val video = currentVideo ?: return
         mainHandler.removeCallbacks(saveProgressRunnable)
+        val watchedDuration = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
         watchHistory.markWatched(video)
         watchHistory.clearPosition(video)
         watchHistory.registerEpisodeCompleted(video)
         watchHistory.registerPlayCompleted(video)
+        watchHistory.registerWatchStats(video, watchedDuration)
         currentVideo = null
         resumePosition = 0
         currentIndex++
@@ -143,12 +252,17 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun startRestBreak(onBreakFinished: () -> Unit) {
         if (finished) return
-        restRemainingSeconds = REST_DURATION_SECONDS
+        val restDuration = watchHistory.getRestDurationSeconds()
+        if (restDuration <= 0) {
+            onBreakFinished()
+            return
+        }
+        restRemainingSeconds = restDuration
         afterRestBreak = onBreakFinished
         announcement.visibility = View.GONE
         restPanel.visibility = View.VISIBLE
         renderRestCountdown()
-        speechCoach?.speak(getString(R.string.rest_traffic_announcement))
+        speechCoach?.speak(getString(R.string.rest_traffic_announcement, restDuration))
         scheduleRestBreakTick()
     }
 
@@ -185,10 +299,18 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun activeRestLightIndex(): Int {
         return when {
-            restRemainingSeconds > REST_YELLOW_START_SECONDS -> 0
-            restRemainingSeconds > REST_GREEN_START_SECONDS -> 1
+            restRemainingSeconds > restYellowStartSeconds() -> 0
+            restRemainingSeconds > restGreenStartSeconds() -> 1
             else -> 2
         }
+    }
+
+    private fun restGreenStartSeconds(): Int {
+        return max(1, (watchHistory.getRestDurationSeconds() * 0.15f).roundToInt())
+    }
+
+    private fun restYellowStartSeconds(): Int {
+        return restGreenStartSeconds() + max(1, (watchHistory.getRestDurationSeconds() * 0.25f).roundToInt())
     }
 
     private fun activeRestPhaseText(): Int {
@@ -231,7 +353,7 @@ class PlayerActivity : AppCompatActivity() {
         restRemainingSeconds = 0
         restPanel.visibility = View.GONE
         saveCurrentPosition()
-        videoView.stopPlayback()
+        player.stop()
         announcement.visibility = View.GONE
         doneMessage.text = getString(
             R.string.session_done_message,
@@ -242,7 +364,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && !finished) {
+        if (event.action == KeyEvent.ACTION_DOWN && !finished && restRemainingSeconds == 0) {
             val seekAmount = when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> SEEK_STEP_MS
                 KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> -SEEK_STEP_MS
@@ -257,14 +379,13 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun seekBy(amountMs: Int) {
-        val duration = videoView.duration
-        if (duration <= 0 || currentVideo == null) return
-        val target = (videoView.currentPosition.toLong() + amountMs)
-            .coerceIn(0L, (duration - 1000).coerceAtLeast(0).toLong())
-            .toInt()
-        videoView.seekTo(target)
+        val duration = player.duration
+        if (duration == C.TIME_UNSET || duration <= 0 || currentVideo == null) return
+        val target = (player.currentPosition + amountMs)
+            .coerceIn(0L, (duration - 1000L).coerceAtLeast(0L))
+        player.seekTo(target)
         val direction = if (amountMs > 0) R.string.seek_forward else R.string.seek_backward
-        announcement.text = getString(direction, formatTime(target), formatTime(duration))
+        announcement.text = getString(direction, formatTime(target.toInt()), formatTime(duration.toInt()))
         announcement.visibility = View.VISIBLE
         mainHandler.removeCallbacks(announcementRemoval)
         announcementRemoval = Runnable { announcement.visibility = View.GONE }
@@ -292,6 +413,12 @@ class PlayerActivity : AppCompatActivity() {
             return true
         }
         return when (keyCode) {
+            KeyEvent.KEYCODE_CAPTIONS,
+            KeyEvent.KEYCODE_MENU,
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                if (event?.repeatCount == 0) toggleSubtitles()
+                true
+            }
             KeyEvent.KEYCODE_DPAD_CENTER,
             KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
@@ -311,12 +438,12 @@ class PlayerActivity : AppCompatActivity() {
             afterRestBreak = null
             restRemainingSeconds = 0
             saveCurrentPosition()
-            videoView.stopPlayback()
+            player.stop()
             setResult(RESULT_OK)
             finish()
         } else {
             lastBackPressTime = now
-            if (videoView.isPlaying) videoView.pause()
+            if (player.isPlaying) player.pause()
             saveCurrentPosition()
             Toast.makeText(this, R.string.press_back_again_to_picker, Toast.LENGTH_SHORT).show()
         }
@@ -334,19 +461,42 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun togglePlayback() {
-        if (videoView.isPlaying) {
-            videoView.pause()
+        if (player.isPlaying) {
+            player.pause()
             Toast.makeText(this, R.string.paused, Toast.LENGTH_SHORT).show()
         } else {
-            videoView.start()
+            player.play()
             Toast.makeText(this, R.string.playing, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun toggleSubtitles() {
+        if (!subtitleTrackHasLoaded || !player.currentTracks.isTypeSupported(C.TRACK_TYPE_TEXT)) {
+            Toast.makeText(
+                this,
+                if (subtitleTrackHasLoaded) R.string.subtitle_unavailable_hint else R.string.subtitle_loading,
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        subtitlesEnabled = !subtitlesEnabled
+        applySubtitleSelection()
+        if (subtitlesEnabled) selectFallbackSubtitle(player.currentTracks)
+        updateSubtitleStatus()
+        getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE).edit()
+            .putBoolean(SUBTITLES_ENABLED, subtitlesEnabled)
+            .apply()
+        Toast.makeText(
+            this,
+            if (subtitlesEnabled) R.string.subtitle_enabled else R.string.subtitle_disabled,
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     override fun onPause() {
         if (restRemainingSeconds > 0) mainHandler.removeCallbacks(restBreakRunnable)
         saveCurrentPosition()
-        if (!finished && videoView.isPlaying) videoView.pause()
+        if (!finished && player.isPlaying) player.pause()
         super.onPause()
     }
 
@@ -356,7 +506,10 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        saveCurrentPosition()
+        if (::player.isInitialized) {
+            saveCurrentPosition()
+            player.release()
+        }
         mainHandler.removeCallbacks(announcementRemoval)
         mainHandler.removeCallbacks(saveProgressRunnable)
         mainHandler.removeCallbacks(restBreakRunnable)
@@ -367,8 +520,9 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun saveCurrentPosition() {
         val video = currentVideo ?: return
-        if (videoView.duration <= 0) return
-        watchHistory.savePosition(video, videoView.currentPosition, videoView.duration)
+        val duration = player.duration
+        if (duration == C.TIME_UNSET || duration <= 0) return
+        watchHistory.savePosition(video, player.currentPosition.toInt(), duration.toInt())
     }
 
     companion object {
@@ -378,9 +532,7 @@ class PlayerActivity : AppCompatActivity() {
         private const val SEEK_STEP_MS = 10_000
         private const val PARENT_HOLD_DURATION = 3000L
         private const val DOUBLE_BACK_INTERVAL_MS = 1800L
-        private const val REST_DURATION_SECONDS = 20
-        private const val REST_YELLOW_START_SECONDS = 8
-        private const val REST_GREEN_START_SECONDS = 3
+        private const val SUBTITLES_ENABLED = "subtitles_enabled"
         private const val PREFERENCES_NAME = "yoyo_cartoon"
     }
 }

@@ -4,11 +4,13 @@
     android:layout_height="match_parent"
     android:background="@android:color/black">
 
-    <VideoView
+    <androidx.media3.ui.PlayerView
         android:id="@+id/videoView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:layout_gravity="center" />
+        android:layout_gravity="center"
+        app:use_controller="false"
+        xmlns:app="http://schemas.android.com/apk/res-auto" />
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -30,6 +32,17 @@
             android:textSize="24sp"
             android:textStyle="bold"
             tools:text="小猪佩奇" />
+
+        <TextView
+            android:id="@+id/subtitleStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="16dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="15sp"
+            android:visibility="gone"
+            tools:text="字幕已开启"
+            tools:visibility="visible" />
 
         <TextView
             android:id="@+id/playerProgress"

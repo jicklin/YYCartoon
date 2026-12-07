@@ -1,10 +1,11 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/showCard"
-    android:layout_width="228dp"
-    android:layout_height="128dp"
-    android:background="@drawable/library_card_focus"
+    android:layout_width="match_parent"
+    android:layout_height="@dimen/picker_show_height"
+    android:background="@drawable/library_card_surface"
     android:clickable="true"
-    android:focusable="true">
+    android:focusable="true"
+    android:foreground="@drawable/library_card_focus">
 
     <ImageView
         android:id="@+id/showBackdrop"
@@ -40,6 +41,6 @@
         android:paddingEnd="12dp"
         android:paddingBottom="9dp"
         android:textColor="@color/text_primary"
-        android:textSize="18sp"
+        android:textSize="16sp"
         android:textStyle="bold" />
 </FrameLayout>

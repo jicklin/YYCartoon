@@ -16,12 +16,15 @@ import android.provider.DocumentsContract
 import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
-import android.view.KeyEvent
+import android.view.View
 import android.view.Window
 import android.view.ViewGroup
 import android.widget.GridLayout
 import android.widget.Button
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -29,12 +32,18 @@ import androidx.core.content.ContextCompat
 import android.content.pm.PackageManager
 import java.security.MessageDigest
 import java.util.Calendar
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
     private lateinit var preferences: SharedPreferences
     private lateinit var dailyProgressBar: ProgressBar
     private lateinit var dailyProgressText: TextView
     private lateinit var statusText: TextView
+    private lateinit var continueCard: View
+    private lateinit var continueBackdrop: ImageView
+    private lateinit var continueTitleText: TextView
+    private lateinit var continueEpisodeText: TextView
+    private lateinit var continueProgressBar: ProgressBar
     private lateinit var startButton: Button
     private lateinit var chooseEpisodeButton: Button
     private lateinit var chooseFolderButton: Button
@@ -44,8 +53,10 @@ class MainActivity : AppCompatActivity() {
     private var shows: List<String> = emptyList()
     private var selectedShow = VideoItem.DEFAULT_SHOW
     private var selectedSeason = VideoItem.DEFAULT_SEASON
+    private var lastPickedEpisode: Uri? = null
     private var loadingVideos = false
     private lateinit var watchHistory: WatchHistory
+    private lateinit var posterLoader: PosterLoader
     private var speechCoach: SpeechCoach? = null
     private var speechReady = false
     private val dailyRefreshHandler = Handler(Looper.getMainLooper())
@@ -59,6 +70,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         preferences = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
         watchHistory = WatchHistory(preferences)
+        posterLoader = PosterLoader(this)
         bindViews()
         restoreState(savedInstanceState)
         setupListeners()
@@ -78,6 +90,12 @@ class MainActivity : AppCompatActivity() {
         dailyProgressBar = findViewById(R.id.dailyProgressBar)
         dailyProgressText = findViewById(R.id.dailyProgressText)
         statusText = findViewById(R.id.statusText)
+        continueCard = findViewById(R.id.continueCard)
+        continueCard.clipToOutline = true
+        continueBackdrop = findViewById(R.id.continueBackdrop)
+        continueTitleText = findViewById(R.id.continueTitleText)
+        continueEpisodeText = findViewById(R.id.continueEpisodeText)
+        continueProgressBar = findViewById(R.id.continueProgressBar)
         startButton = findViewById(R.id.startButton)
         chooseEpisodeButton = findViewById(R.id.chooseEpisodeButton)
         chooseFolderButton = findViewById(R.id.chooseFolderButton)
@@ -92,11 +110,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupListeners() {
+        continueCard.setOnClickListener { continueWatching() }
         startButton.setOnClickListener { startWatching() }
         chooseEpisodeButton.setOnClickListener { showVideoPicker() }
         chooseFolderButton.setOnClickListener { chooseFolder() }
         parentCenterButton.setOnClickListener { openParentCenter() }
-        startButton.post { startButton.requestFocus() }
     }
 
     private fun maybeLoadSavedFolder() {
@@ -139,7 +157,8 @@ class MainActivity : AppCompatActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_PLAY_VIDEO) {
             if (resultCode == Activity.RESULT_OK && videos.isNotEmpty()) {
-                showVideoPicker()
+                updateUi()
+                showVideoPicker(restoreEpisodeFocus = true)
             }
             return
         }
@@ -193,6 +212,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
             runOnUiThread {
+                val focusPlayback = videos.isEmpty() && currentFocus == chooseFolderButton
                 loadingVideos = false
                 videos = loaded.videos
                 shows = loaded.shows
@@ -208,6 +228,7 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, R.string.index_saved_locally, Toast.LENGTH_LONG).show()
                 }
                 updateUi()
+                if (focusPlayback) focusPlaybackAction()
             }
         }.start()
     }
@@ -230,16 +251,19 @@ class MainActivity : AppCompatActivity() {
                 .getOrDefault(emptyList())
             Log.d("YYCartoon", "MediaStore returned ${loaded.size} videos")
             runOnUiThread {
+                val focusPlayback = videos.isEmpty() && currentFocus == chooseFolderButton
                 loadingVideos = false
                 videos = loaded
                 shows = loaded.map { it.showName }.distinct().sorted()
                 selectedShow = selectedShow.takeIf { shows.contains(it) }
                     ?: shows.firstOrNull()
                     ?: VideoItem.DEFAULT_SHOW
-                selectedSeason = VideoLibrary.seasonsFor(videos, selectedShow).firstOrNull()
+                val availableSeasons = VideoLibrary.seasonsFor(videos, selectedShow)
+                selectedSeason = selectedSeason.takeIf { it in availableSeasons }
+                    ?: availableSeasons.firstOrNull()
                     ?: VideoItem.DEFAULT_SEASON
-                selectedSeason = VideoItem.DEFAULT_SEASON
                 updateUi()
+                if (focusPlayback) focusPlaybackAction()
             }
         }.start()
     }
@@ -247,6 +271,13 @@ class MainActivity : AppCompatActivity() {
     private fun hasVideoPermission(): Boolean {
         return videoPermissions().all { permission ->
             ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun focusPlaybackAction() {
+        when {
+            startButton.isEnabled -> startButton.requestFocus()
+            chooseEpisodeButton.isEnabled -> chooseEpisodeButton.requestFocus()
         }
     }
 
@@ -271,7 +302,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val lastVideo = watchHistory.getLastPlayedVideo()
-        val startVideo = videos.firstOrNull { it.uri == lastVideo?.uri && !watchHistory.isWatched(it) }
+        val startVideo = findContinueVideo()
             ?: videos.firstOrNull { it.showName == lastVideo?.showName && !watchHistory.isWatched(it) }
             ?: videos.firstOrNull { it.showName == lastVideo?.showName }
             ?: videos.firstOrNull()
@@ -294,6 +325,33 @@ class MainActivity : AppCompatActivity() {
         startActivityForResult(intent, REQUEST_PLAY_VIDEO)
     }
 
+    private fun continueWatching() {
+        if (loadingVideos) return
+        if (watchHistory.getDailyRemaining() == 0) {
+            Toast.makeText(this, R.string.daily_quota_used, Toast.LENGTH_LONG).show()
+            return
+        }
+        val startVideo = findContinueVideo()
+        if (startVideo == null) {
+            Toast.makeText(this, R.string.no_videos, Toast.LENGTH_LONG).show()
+            return
+        }
+        selectedShow = startVideo.showName
+        selectedSeason = startVideo.season
+        launchPlaylist(VideoLibrary.playlistFrom(videos, startVideo))
+    }
+
+    private fun findContinueVideo(): VideoItem? {
+        val lastVideo = watchHistory.getLastPlayedVideo() ?: return null
+        val episodes = VideoLibrary.episodesFor(videos, lastVideo.showName)
+        val exactVideo = episodes.firstOrNull { it.uri == lastVideo.uri } ?: return null
+        if (watchHistory.getSavedPosition(exactVideo) > 0) return exactVideo
+        if (!watchHistory.isWatched(exactVideo)) return exactVideo
+        val exactIndex = episodes.indexOf(exactVideo)
+        return episodes.drop(exactIndex + 1).firstOrNull { !watchHistory.isWatched(it) }
+            ?: episodes.firstOrNull { !watchHistory.isWatched(it) }
+    }
+
     private fun updateUi() {
         val dailyCount = watchHistory.getDailyCount()
         val dailyLimit = watchHistory.getDailyLimit()
@@ -305,8 +363,10 @@ class MainActivity : AppCompatActivity() {
             dailyLimit,
             watchHistory.getDailyRemaining()
         )
-        startButton.isEnabled = watchHistory.getDailyRemaining() > 0
-        if (watchHistory.getDailyRemaining() == 0) {
+        val hasVideos = videos.isNotEmpty()
+        val canPlay = watchHistory.getDailyRemaining() > 0
+        startButton.isEnabled = hasVideos && canPlay && !loadingVideos
+        if (!canPlay) {
             startButton.setText(R.string.daily_quota_used_short)
         } else {
             val lastVideo = watchHistory.getLastPlayedVideo()
@@ -315,8 +375,46 @@ class MainActivity : AppCompatActivity() {
                 if (hasResume) R.string.resume_last_episode else R.string.start_watching
             )
         }
-        chooseEpisodeButton.text = getString(R.string.choose_episode)
-        chooseEpisodeButton.isEnabled = videos.isNotEmpty()
+        chooseEpisodeButton.isEnabled = hasVideos && !loadingVideos
+        val continueVideo = findContinueVideo()
+        if (continueVideo == null) {
+            continueTitleText.setText(if (hasVideos) R.string.hero_badge else R.string.home_library_empty)
+            continueEpisodeText.setText(if (hasVideos) R.string.home_library_ready else R.string.home_library_setup)
+            continueProgressBar.visibility = View.GONE
+            posterLoader.load(null, continueBackdrop, R.drawable.library_backdrop_1)
+        } else {
+            val savedPosition = watchHistory.getSavedPosition(continueVideo)
+            val savedDuration = watchHistory.getSavedDuration(continueVideo)
+            val isResuming = savedPosition > 0 && savedDuration > 0
+            continueTitleText.setText(
+                if (isResuming) R.string.continue_watching_title else R.string.continue_next_episode_title
+            )
+            continueEpisodeText.text = "${continueVideo.showName} · ${continueVideo.displayName}"
+            continueProgressBar.progress = if (isResuming) {
+                ((savedPosition.toLong() * 100) / savedDuration).toInt().coerceIn(0, 100)
+            } else {
+                0
+            }
+            continueProgressBar.visibility = if (isResuming) View.VISIBLE else View.GONE
+            val backdropIndex = shows.indexOf(continueVideo.showName).coerceAtLeast(0)
+            val backdrops = listOf(
+                R.drawable.library_backdrop_1,
+                R.drawable.library_backdrop_2,
+                R.drawable.library_backdrop_3,
+                R.drawable.library_backdrop_4
+            )
+            posterLoader.load(
+                continueVideo.posterUri,
+                continueBackdrop,
+                backdrops[backdropIndex % backdrops.size]
+            )
+        }
+        val canContinue = continueVideo != null && startButton.isEnabled
+        continueCard.isEnabled = canContinue
+        continueCard.isFocusable = canContinue
+        continueCard.isClickable = canContinue
+        continueCard.nextFocusDownId = if (startButton.isEnabled) R.id.startButton else R.id.chooseEpisodeButton
+        startButton.nextFocusUpId = if (canContinue) R.id.continueCard else View.NO_ID
 
         if (!loadingVideos) {
             val savedUri = preferences.getString(STATE_SOURCE_URI, null)
@@ -441,11 +539,16 @@ class MainActivity : AppCompatActivity() {
         val dialog = createStyledDialog(R.layout.dialog_parent_center)
         val contentView = dialog.findViewById<android.view.View>(android.R.id.content)
         val limitButton = contentView.findViewById<Button>(R.id.parentLimitButton)
+        val restButton = contentView.findViewById<Button>(R.id.parentRestButton)
         val summaryText = contentView.findViewById<TextView>(R.id.parentSummaryText)
+        val statsText = contentView.findViewById<TextView>(R.id.parentStatsText)
 
         fun refreshParentPanel() {
             limitButton.text = getString(R.string.parent_option_limit, watchHistory.getDailyLimit())
-            limitButton.setTextColor(getColor(R.color.text_primary))
+            restButton.text = getString(
+                R.string.parent_option_rest,
+                restDurationLabel(watchHistory.getRestDurationSeconds())
+            )
             summaryText.text = getString(
                 R.string.parent_center_summary,
                 watchHistory.getDailyCount(),
@@ -453,6 +556,19 @@ class MainActivity : AppCompatActivity() {
                 watchHistory.getTotalPlayCount(),
                 watchHistory.getWatchedCount()
             )
+            val recentStats = watchHistory.getRecentWatchStats(days = 7)
+            statsText.text = if (recentStats.isEmpty()) {
+                getString(R.string.parent_stats_empty)
+            } else {
+                getString(R.string.parent_recent_stats) + "\n" + recentStats.take(3).joinToString("\n") { stat ->
+                    getString(
+                        R.string.parent_stat_item,
+                        stat.showName,
+                        stat.playCount,
+                        formatWatchDuration(stat.watchedMs)
+                    )
+                }
+            }
         }
 
         refreshParentPanel()
@@ -460,6 +576,11 @@ class MainActivity : AppCompatActivity() {
             showDailyLimitDialog {
                 refreshParentPanel()
                 updateUi()
+            }
+        }
+        restButton.setOnClickListener {
+            showRestDurationDialog {
+                refreshParentPanel()
             }
         }
         contentView.findViewById<Button>(R.id.parentResetPinButton).setOnClickListener {
@@ -529,18 +650,76 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun showVideoPicker() {
+    private fun showRestDurationDialog(onChanged: () -> Unit = {}) {
+        val dialog = createStyledDialog(R.layout.dialog_rest_setting)
+        val contentView = dialog.findViewById<android.view.View>(android.R.id.content)
+        val grid = contentView.findViewById<GridLayout>(R.id.restGrid)
+        val currentDuration = watchHistory.getRestDurationSeconds()
+        val density = resources.displayMetrics.density
+        val spacing = (8 * density).toInt()
+
+        WatchHistory.REST_DURATION_CHOICES.forEach { duration ->
+            val button = Button(this)
+            button.text = restDurationLabel(duration)
+            button.textSize = 20f
+            button.setTextColor(getColor(R.color.text_primary))
+            button.isAllCaps = false
+            button.stateListAnimator = null
+            button.background = getDrawable(R.drawable.parent_limit_button)
+            button.isSelected = duration == currentDuration
+            button.layoutParams = GridLayout.LayoutParams().apply {
+                width = 0
+                height = (72 * density).toInt()
+                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                rowSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                setMargins(0, 0, spacing, spacing)
+            }
+            button.setOnClickListener {
+                watchHistory.setRestDurationSeconds(duration)
+                onChanged()
+                dialog.dismiss()
+            }
+            grid.addView(button)
+        }
+        dialog.show()
+    }
+
+    private fun restDurationLabel(duration: Int): String {
+        return if (duration == 0) {
+            getString(R.string.rest_duration_off)
+        } else {
+            getString(R.string.rest_duration_seconds, duration)
+        }
+    }
+
+    private fun formatWatchDuration(durationMs: Long): String {
+        val totalMinutes = (durationMs + 59_999L) / 60_000L
+        return if (totalMinutes < 60L) {
+            String.format(Locale.CHINA, "%d分钟", totalMinutes)
+        } else {
+            String.format(Locale.CHINA, "%.1f小时", totalMinutes / 60f)
+        }
+    }
+
+    private fun showVideoPicker(restoreEpisodeFocus: Boolean = false) {
         if (loadingVideos || videos.isEmpty()) {
             Toast.makeText(this, R.string.no_videos, Toast.LENGTH_LONG).show()
             return
         }
         val dialog = createStyledDialog(R.layout.dialog_video_picker)
         val contentView = dialog.findViewById<android.view.View>(android.R.id.content)
-        val showRow = contentView.findViewById<android.widget.LinearLayout>(R.id.showRow)
-        val seasonRow = contentView.findViewById<android.widget.LinearLayout>(R.id.seasonRow)
+        val showRow = contentView.findViewById<LinearLayout>(R.id.showRow)
+        val seasonRow = contentView.findViewById<LinearLayout>(R.id.seasonRow)
         val videoGrid = contentView.findViewById<GridLayout>(R.id.videoGrid)
+        val episodeScroll = contentView.findViewById<ScrollView>(R.id.episodeScroll)
+        val episodeTitle = contentView.findViewById<TextView>(R.id.pickerEpisodeTitle)
+        val closeButton = contentView.findViewById<Button>(R.id.videoPickerCloseButton)
         val density = resources.displayMetrics.density
-        val cardSpacing = (12 * density).toInt()
+        val cardSpacing = resources.getDimensionPixelSize(R.dimen.tv_item_gap)
+        val episodeHeight = resources.getDimensionPixelSize(R.dimen.picker_episode_height)
+        val availableShows = shows.ifEmpty { listOf(VideoItem.DEFAULT_SHOW) }
+        val episodesByShow = videos.groupBy { it.showName }
+        var focusEpisode: View? = null
         val backdrops = listOf(
             R.drawable.library_backdrop_1,
             R.drawable.library_backdrop_2,
@@ -550,27 +729,46 @@ class MainActivity : AppCompatActivity() {
 
         fun renderVideos() {
             videoGrid.removeAllViews()
-            VideoLibrary.episodesFor(videos, selectedShow, selectedSeason).forEach { video ->
+            episodeScroll.scrollTo(0, 0)
+            focusEpisode = null
+            val episodes = episodesByShow[selectedShow].orEmpty().filter { it.season == selectedSeason }
+            val columns = resources.getInteger(R.integer.picker_episode_columns)
+            videoGrid.columnCount = columns
+            episodeTitle.text = getString(R.string.picker_episode_section_count, episodes.size)
+            episodes.forEachIndexed { index, video ->
                 val card = layoutInflater.inflate(R.layout.item_episode_card, videoGrid, false)
+                card.id = View.generateViewId()
+                card.clipToOutline = true
+                if (video.uri == lastPickedEpisode) focusEpisode = card
+                val posterImage = card.findViewById<ImageView>(R.id.episodePoster)
                 val nameText = card.findViewById<TextView>(R.id.episodeNameText)
                 val stateText = card.findViewById<TextView>(R.id.episodeStateText)
                 val playCountText = card.findViewById<TextView>(R.id.episodePlayCountText)
                 val progress = watchHistory.getSavedPosition(video)
+                posterLoader.load(
+                    video.posterUri,
+                    posterImage,
+                    backdrops[index % backdrops.size]
+                )
                 nameText.text = video.displayName
-                stateText.text = when {
+                val state = when {
                     progress > 0 -> "▶"
                     watchHistory.isWatched(video) -> "✓"
                     else -> ""
                 }
+                stateText.text = state
+                stateText.visibility = if (state.isNotEmpty()) View.VISIBLE else View.GONE
                 val playCount = watchHistory.getPlayCount(video)
                 playCountText.text = getString(R.string.play_count_badge, playCount)
                 playCountText.visibility = if (playCount > 0) android.view.View.VISIBLE else android.view.View.GONE
                 card.layoutParams = GridLayout.LayoutParams().apply {
                     width = 0
-                    height = (88 * density).toInt()
-                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                    rowSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                    setMargins(0, 0, cardSpacing, cardSpacing)
+                    height = episodeHeight
+                    val column = index % columns
+                    columnSpec = GridLayout.spec(column, 1f)
+                    rowSpec = GridLayout.spec(index / columns)
+                    marginEnd = if (column < columns - 1) cardSpacing else 0
+                    bottomMargin = cardSpacing
                 }
                 card.setOnClickListener {
                     if (watchHistory.getDailyRemaining() == 0) {
@@ -580,9 +778,39 @@ class MainActivity : AppCompatActivity() {
                     dialog.dismiss()
                     selectedShow = video.showName
                     selectedSeason = video.season
+                    lastPickedEpisode = video.uri
                     launchPlaylist(VideoLibrary.playlistFrom(videos, video))
                 }
                 videoGrid.addView(card)
+            }
+        }
+
+        fun selectedShowCard(): View? = showRow.getChildAt(availableShows.indexOf(selectedShow))
+
+        fun selectedSeasonButton(): View? = (0 until seasonRow.childCount)
+            .map { seasonRow.getChildAt(it) }.firstOrNull { it.isSelected }
+
+        fun updatePickerFocus() {
+            val showCard = selectedShowCard()
+            val selectedSeasonButton = selectedSeasonButton()
+            val firstEpisode = videoGrid.getChildAt(0)
+            closeButton.nextFocusDownId = selectedSeasonButton?.id ?: showCard?.id ?: View.NO_ID
+            for (index in 0 until showRow.childCount) {
+                showRow.getChildAt(index).nextFocusRightId = selectedSeasonButton?.id ?: View.NO_ID
+            }
+            for (index in 0 until seasonRow.childCount) {
+                seasonRow.getChildAt(index).apply {
+                    nextFocusUpId = closeButton.id
+                    nextFocusDownId = firstEpisode?.id ?: View.NO_ID
+                    if (index == 0) nextFocusLeftId = showCard?.id ?: View.NO_ID
+                }
+            }
+            val columns = videoGrid.columnCount
+            for (index in 0 until videoGrid.childCount) {
+                videoGrid.getChildAt(index).apply {
+                    if (index < columns) nextFocusUpId = selectedSeasonButton?.id ?: View.NO_ID
+                    if (index % columns == 0) nextFocusLeftId = showCard?.id ?: View.NO_ID
+                }
             }
         }
 
@@ -592,6 +820,7 @@ class MainActivity : AppCompatActivity() {
                 .ifEmpty { listOf(VideoItem.DEFAULT_SEASON) }
             availableSeasons.forEach { season ->
                 val button = Button(this)
+                button.id = View.generateViewId()
                 button.text = season
                 button.textSize = 17f
                 button.isSingleLine = true
@@ -599,21 +828,25 @@ class MainActivity : AppCompatActivity() {
                 button.isAllCaps = false
                 button.stateListAnimator = null
                 button.isSelected = season == selectedSeason
-                button.background = getDrawable(R.drawable.season_chip)
+                button.background = ContextCompat.getDrawable(this, R.drawable.season_chip)
                 button.setTextColor(getColor(R.color.text_primary))
-                button.minimumWidth = (128 * density).toInt()
-                button.layoutParams = android.widget.LinearLayout.LayoutParams(
-                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
-                    (48 * density).toInt()
+                button.minimumWidth = (80 * density).toInt()
+                button.maxWidth = (200 * density).toInt()
+                button.layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    (44 * density).toInt()
                 ).apply {
                     marginEnd = cardSpacing
                 }
                 button.setOnClickListener {
                     selectedSeason = season
                     preferences.edit().putString(STATE_SELECTED_SEASON, selectedSeason).apply()
-                    renderSeasons()
+                    for (index in 0 until seasonRow.childCount) {
+                        val child = seasonRow.getChildAt(index)
+                        child.isSelected = child == button
+                    }
                     renderVideos()
-                    seasonRow.getChildAt(availableSeasons.indexOf(season))?.requestFocus()
+                    updatePickerFocus()
                     updateUi()
                 }
                 seasonRow.addView(button)
@@ -621,33 +854,38 @@ class MainActivity : AppCompatActivity() {
         }
 
         fun renderShows() {
-            showRow.removeAllViews()
-            val availableShows = shows.ifEmpty { listOf(VideoItem.DEFAULT_SHOW) }
-            availableShows.forEach { showName ->
-                val index = availableShows.indexOf(showName)
-                val episodes = VideoLibrary.episodesFor(videos, showName)
+            availableShows.forEachIndexed { index, showName ->
+                val episodes = episodesByShow[showName].orEmpty()
                 val card = layoutInflater.inflate(R.layout.item_show_card, showRow, false)
+                card.id = View.generateViewId()
+                card.clipToOutline = true
                 val backdrop = card.findViewById<android.widget.ImageView>(R.id.showBackdrop)
                 val showNameText = card.findViewById<TextView>(R.id.showNameText)
                 val showCountText = card.findViewById<TextView>(R.id.showCountText)
-                backdrop.setImageResource(backdrops[index % backdrops.size])
+                posterLoader.load(
+                    episodes.firstOrNull()?.posterUri,
+                    backdrop,
+                    backdrops[index % backdrops.size]
+                )
                 showNameText.text = showName
                 showCountText.text = getString(R.string.show_episode_count, episodes.size)
                 card.isSelected = showName == selectedShow
-                card.layoutParams = android.widget.LinearLayout.LayoutParams(
-                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
-                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginEnd = cardSpacing
+                (card.layoutParams as LinearLayout.LayoutParams).apply {
+                    bottomMargin = cardSpacing
                 }
                 card.setOnClickListener {
+                    if (selectedShow == showName) {
+                        selectedSeasonButton()?.requestFocus()
+                        return@setOnClickListener
+                    }
+                    selectedShowCard()?.isSelected = false
                     selectedShow = showName
+                    card.isSelected = true
                     selectedSeason = VideoLibrary.seasonsFor(videos, selectedShow).firstOrNull()
                         ?: VideoItem.DEFAULT_SEASON
-                    renderShows()
                     renderSeasons()
                     renderVideos()
-                    showRow.getChildAt(index)?.requestFocus()
+                    updatePickerFocus()
                     updateUi()
                 }
                 showRow.addView(card)
@@ -657,12 +895,11 @@ class MainActivity : AppCompatActivity() {
         renderShows()
         renderSeasons()
         renderVideos()
-        contentView.findViewById<Button>(R.id.videoPickerCloseButton).setOnClickListener {
-            dialog.dismiss()
-        }
+        updatePickerFocus()
+        closeButton.setOnClickListener { dialog.dismiss() }
         dialog.show()
-        val selectedShowIndex = shows.indexOf(selectedShow).coerceAtLeast(0)
-        showRow.getChildAt(selectedShowIndex)?.requestFocus()
+        val initialFocus = if (restoreEpisodeFocus) focusEpisode ?: selectedShowCard() else selectedShowCard()
+        initialFocus?.requestFocus()
     }
 
     private fun rebuildVideoIndex() {
@@ -693,13 +930,18 @@ class MainActivity : AppCompatActivity() {
                 R.layout.dialog_video_picker -> 1000
                 R.layout.dialog_parent_pin -> 500
                 R.layout.dialog_parent_limit -> 620
+                R.layout.dialog_rest_setting -> 620
                 else -> 660
             }
             val width = minOf((desiredWidth * density).toInt(), screenWidth - (48 * density).toInt())
-            val height = if (layoutId == R.layout.dialog_video_picker) {
-                minOf((620 * density).toInt(), screenHeight - (32 * density).toInt())
-            } else {
-                ViewGroup.LayoutParams.WRAP_CONTENT
+            val height = when (layoutId) {
+                R.layout.dialog_video_picker -> minOf((620 * density).toInt(), screenHeight - (32 * density).toInt())
+                R.layout.dialog_parent_center -> {
+                    val contentHeight = findViewById<View>(android.R.id.content).height.takeIf { it > 0 }
+                        ?: screenHeight
+                    minOf((500 * density).toInt(), contentHeight - (24 * density).toInt())
+                }
+                else -> ViewGroup.LayoutParams.WRAP_CONTENT
             }
             dialog.window?.setLayout(width, height)
         }
@@ -759,6 +1001,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        posterLoader.shutdown()
         speechCoach?.shutdown()
         super.onDestroy()
     }
