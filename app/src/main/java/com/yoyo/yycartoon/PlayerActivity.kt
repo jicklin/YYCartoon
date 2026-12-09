@@ -31,11 +31,23 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var subtitleStatus: TextView
     private lateinit var announcement: TextView
     private lateinit var donePanel: View
+    private lateinit var doneTitle: TextView
     private lateinit var doneMessage: TextView
+    private lateinit var doneExitHint: TextView
     private lateinit var restPanel: View
+    private lateinit var restPig: View
+    private lateinit var restGreeting: TextView
+    private lateinit var restQuotaText: TextView
     private lateinit var restCountdownText: TextView
     private lateinit var restPhaseText: TextView
     private var restLights: List<TextView> = emptyList()
+    private val pigVoice by lazy { PigGreetingPlayer(this) }
+    private val restGreetings = PigGreetings(
+        PigGreeting.REST_STRETCH,
+        PigGreeting.REST_LOOK_FAR,
+        PigGreeting.REST_RELAX,
+        PigGreeting.REST_BLINK
+    )
 
     private var playlist = mutableListOf<VideoItem>()
     private var currentIndex = 0
@@ -46,6 +58,7 @@ class PlayerActivity : AppCompatActivity() {
     private var announcementRemoval = Runnable {}
     private var restBreakRunnable = Runnable {}
     private var restRemainingSeconds = 0
+    private var restCountdownActive = false
     private var afterRestBreak: (() -> Unit)? = null
     private val saveProgressRunnable = object : Runnable {
         override fun run() {
@@ -86,8 +99,13 @@ class PlayerActivity : AppCompatActivity() {
         subtitleStatus = findViewById(R.id.subtitleStatus)
         announcement = findViewById(R.id.announcement)
         donePanel = findViewById(R.id.donePanel)
+        doneTitle = findViewById(R.id.doneTitle)
         doneMessage = findViewById(R.id.doneMessage)
+        doneExitHint = findViewById(R.id.doneExitHint)
         restPanel = findViewById(R.id.restPanel)
+        restPig = findViewById(R.id.restPig)
+        restGreeting = findViewById(R.id.restGreeting)
+        restQuotaText = findViewById(R.id.restQuotaText)
         restCountdownText = findViewById(R.id.restCountdown)
         restPhaseText = findViewById(R.id.restPhaseText)
         restLights = listOf(
@@ -130,6 +148,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun playCurrent() {
+        pigVoice.stop()
         if (finished || currentIndex >= playlist.size) {
             finishSession()
             return
@@ -243,14 +262,14 @@ class PlayerActivity : AppCompatActivity() {
         currentVideo = null
         resumePosition = 0
         currentIndex++
+        val remainingEpisodes = watchHistory.getDailyRemaining()
         when {
-            watchHistory.getDailyRemaining() == 0 -> finishSession()
-            currentIndex >= playlist.size -> finishSession()
-            else -> startRestBreak { playCurrent() }
+            remainingEpisodes == 0 || currentIndex >= playlist.size -> finishSession(episodeCompleted = true)
+            else -> startRestBreak(remainingEpisodes) { playCurrent() }
         }
     }
 
-    private fun startRestBreak(onBreakFinished: () -> Unit) {
+    private fun startRestBreak(remainingEpisodes: Int, onBreakFinished: () -> Unit) {
         if (finished) return
         val restDuration = watchHistory.getRestDurationSeconds()
         if (restDuration <= 0) {
@@ -260,14 +279,20 @@ class PlayerActivity : AppCompatActivity() {
         restRemainingSeconds = restDuration
         afterRestBreak = onBreakFinished
         announcement.visibility = View.GONE
+        val greeting = restGreetings.next()
+        restGreeting.setText(greeting.text)
+        restQuotaText.text = getString(R.string.daily_remaining_episodes, remainingEpisodes)
         restPanel.visibility = View.VISIBLE
+        restPig.wavePig()
         renderRestCountdown()
-        speechCoach?.speak(getString(R.string.rest_traffic_announcement, restDuration))
+        speechCoach?.stop()
+        pigVoice.playRemaining(remainingEpisodes, then = greeting)
         scheduleRestBreakTick()
     }
 
     private fun scheduleRestBreakTick() {
         mainHandler.removeCallbacks(restBreakRunnable)
+        if (!restCountdownActive) return
         restBreakRunnable = Runnable {
             restRemainingSeconds--
             if (restRemainingSeconds <= 0) {
@@ -343,7 +368,7 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun finishSession() {
+    private fun finishSession(episodeCompleted: Boolean = false) {
         if (finished) return
         finished = true
         mainHandler.removeCallbacks(announcementRemoval)
@@ -355,12 +380,21 @@ class PlayerActivity : AppCompatActivity() {
         saveCurrentPosition()
         player.stop()
         announcement.visibility = View.GONE
-        doneMessage.text = getString(
-            R.string.session_done_message,
-            watchHistory.getDailyCount()
-        )
+        val remainingEpisodes = watchHistory.getDailyRemaining()
+        if (remainingEpisodes == 0) {
+            doneTitle.setText(R.string.session_done_title)
+            doneMessage.text = getString(R.string.session_done_message, watchHistory.getDailyCount())
+            doneExitHint.setText(R.string.parent_exit)
+        } else {
+            doneTitle.setText(
+                if (episodeCompleted) R.string.session_no_more_episodes else R.string.session_playlist_done_title
+            )
+            doneMessage.text = getString(R.string.daily_remaining_episodes, remainingEpisodes)
+            doneExitHint.setText(R.string.session_back_to_picker)
+        }
         donePanel.visibility = View.VISIBLE
-        speechCoach?.speak(getString(R.string.session_done_message, watchHistory.getDailyCount()))
+        speechCoach?.stop()
+        if (episodeCompleted) pigVoice.playRemaining(remainingEpisodes)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -405,6 +439,11 @@ class PlayerActivity : AppCompatActivity() {
         if (restRemainingSeconds > 0) return true
         if (finished) {
             if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+                if (watchHistory.getDailyRemaining() > 0) {
+                    setResult(RESULT_OK)
+                    finish()
+                    return true
+                }
                 parentHoldStart = System.currentTimeMillis()
                 parentHoldRunnable = Runnable { finish() }
                 parentHoldHandler.postDelayed(parentHoldRunnable, PARENT_HOLD_DURATION)
@@ -451,6 +490,7 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
         if (finished && (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER)) {
+            if (isFinishing) return true
             parentHoldHandler.removeCallbacks(parentHoldRunnable)
             if (System.currentTimeMillis() - parentHoldStart < PARENT_HOLD_DURATION) {
                 Toast.makeText(this, R.string.parent_exit, Toast.LENGTH_SHORT).show()
@@ -494,14 +534,18 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        if (restRemainingSeconds > 0) mainHandler.removeCallbacks(restBreakRunnable)
+        restCountdownActive = false
+        mainHandler.removeCallbacks(restBreakRunnable)
+        pigVoice.stop()
+        speechCoach?.stop()
         saveCurrentPosition()
         if (!finished && player.isPlaying) player.pause()
         super.onPause()
     }
 
-    override fun onRestart() {
-        super.onRestart()
+    override fun onResume() {
+        super.onResume()
+        restCountdownActive = true
         if (!finished && restRemainingSeconds > 0) scheduleRestBreakTick()
     }
 

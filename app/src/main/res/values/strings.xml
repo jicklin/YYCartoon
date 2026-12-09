@@ -6,6 +6,8 @@
     <string name="welcome_subtitle">选一集开始，后面自动连播</string>
     <string name="library_hint">从上次的位置继续，或进入片库选一集</string>
     <string name="home_welcome">欢迎，马呦呦</string>
+    <string name="pig_home_welcome">哼哼，呦呦你好！欢迎来到小剧场！</string>
+    <string name="pig_home_wave">呦呦，很高兴见到你！小猪向你挥挥手。</string>
     <string name="home_open_library">打开片库</string>
     <string name="home_library_ready">今天想看什么？</string>
     <string name="home_library_empty">还没有片源</string>
@@ -33,7 +35,6 @@
     <string name="loading_videos">正在寻找小猪佩奇…</string>
     <string name="not_enough_videos">只找到 %1$d 个视频，将先看这些</string>
     <string name="no_videos">这个位置没有找到视频，请检查 U 盘或重新选择</string>
-    <string name="speak_welcome">马呦呦小朋友，欢迎来到你的小剧场。请选一集开始，看完一集会计入今日额度哦。</string>
     <string name="now_playing">正在播放《%1$s》%2$s：%3$s。这一集播完会继续播放。</string>
     <string name="playback_failed">播放失败：%1$s，将尝试下一集</string>
     <string name="external_subtitle_label">外挂字幕</string>
@@ -42,14 +43,15 @@
     <string name="subtitle_unavailable">无可用字幕</string>
     <string name="subtitle_unavailable_hint">没有可用字幕。U 盘片源可添加同名字幕文件，例如「第01集.srt」。</string>
     <string name="subtitle_loading">正在读取字幕轨道</string>
-    <string name="rest_look_outside">看完一集啦，看看窗外吧！</string>
-    <string name="rest_traffic_announcement">红灯亮啦，看看窗外，休息%1$d秒。</string>
+    <string name="pig_rest_stretch">呦呦，跟小猪一起伸个懒腰吧！</string>
+    <string name="pig_rest_look_far">哼哼，一集看完啦！我们一起看看远处吧。</string>
+    <string name="pig_rest_relax">小猪也要休息啦！呦呦，放松一下肩膀吧。</string>
+    <string name="pig_rest_blink">来，和小猪一起眨眨眼，等绿灯亮！</string>
     <string name="rest_countdown">还有 %1$d 秒</string>
     <string name="rest_final_countdown">最后 %1$d 秒</string>
     <string name="rest_phase_red">红灯 · 眼睛休息</string>
     <string name="rest_phase_yellow">黄灯 · 坐好准备</string>
     <string name="rest_phase_green">绿灯 · 马上开始</string>
-    <string name="rest_hint">看看远处，让眼睛休息一下</string>
     <string name="source_media_count">本机/模拟器媒体库 · 找到 %1$d 个视频</string>
     <string name="video_picker_title">今天想看哪一集？</string>
     <string name="video_picker_subtitle">选一集开始，后续按顺序连播</string>
@@ -64,6 +66,10 @@
     <string name="episode_mode_title">今天想看哪一种？</string>
     <string name="episode_selector_hint">方向键调节 · 确认键下一步</string>
     <string name="session_done_title">今天的约定完成啦</string>
+    <string name="session_no_more_episodes">这部动画没有下一集啦</string>
+    <string name="session_playlist_done_title">这次播放结束啦</string>
+    <string name="session_back_to_picker">按确认键返回片库</string>
+    <string name="daily_remaining_episodes">今天还可以看 %1$d 集</string>
     <string name="session_done_message">马呦呦小朋友，%1$d 集已经全部看完，眼睛要休息一下啦！</string>
     <string name="parent_exit">家长请按遥控器“确认键”3 秒退出</string>
     <string name="paused">已暂停</string>
@@ -73,7 +79,6 @@
     <string name="back_hint">按返回键结束今天观看</string>
     <string name="press_back_again_to_picker">再按一次返回键，回到选片页面</string>
     <string name="next_up">下一集：%1$s</string>
-    <string name="tts_unavailable">这台电视没有可用的中文语音引擎，文字提示仍会正常显示</string>
     <string name="all_videos_watched">这一类视频都已经看完啦，家长可以在“家长中心”清空观看记录</string>
     <string name="parent_center">家长中心</string>
     <string name="parent_center_subtitle">家长操作区 · 设置仅保存在这台电视</string>

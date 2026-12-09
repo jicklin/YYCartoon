@@ -16,6 +16,7 @@ import java.util.Locale
 object VideoLibrary {
     private val videoExtensions = setOf("mp4", "mkv", "avi", "mov", "webm", "m4v", "3gp", "ts")
     private val subtitleExtensions = setOf("srt", "vtt", "ass", "ssa", "ttml")
+    private val numberedSeasonFolder = Regex("^(.+?)[\\s_·-]*(?:第\\s*)?([0-9]+)\\s*季?$")
     private const val INDEX_FILE_NAME = ".yycartoon-index.db"
     private const val POSTER_DIRECTORY_NAME = ".yycartoon-posters"
     private const val INDEX_SCHEMA_VERSION = 4
@@ -121,10 +122,32 @@ object VideoLibrary {
     }
 
     fun playlistFrom(videos: List<VideoItem>, startVideo: VideoItem): List<VideoItem> {
-        val orderedShow = episodesFor(videos, startVideo.showName)
+        val orderedShow = seriesEpisodesFor(videos, startVideo.showName)
         val startIndex = orderedShow.indexOfFirst { it.uri == startVideo.uri }
         if (startIndex < 0) return listOf(startVideo)
         return orderedShow.drop(startIndex)
+    }
+
+    fun seriesEpisodesFor(videos: List<VideoItem>, showName: String): List<VideoItem> {
+        val series = numberedSeason(showName) ?: return episodesFor(videos, showName)
+        val seasons = videos.asSequence()
+            .map { it.showName }
+            .distinct()
+            .mapNotNull { name ->
+                val season = numberedSeason(name) ?: return@mapNotNull null
+                if (season.first == series.first) name to season.second else null
+            }
+            .toMap()
+        if (seasons.size < 2) return episodesFor(videos, showName)
+        return videos.filter { it.showName in seasons }
+            .sortedBy { seasons.getValue(it.showName) }
+    }
+
+    private fun numberedSeason(showName: String): Pair<String, Int>? {
+        val groups = numberedSeasonFolder.matchEntire(showName.trim())?.groupValues ?: return null
+        val name = groups[1].trim().lowercase(Locale.ROOT)
+        val number = groups[2].toIntOrNull() ?: return null
+        return name to number
     }
 
     private fun emptyResult(savedToUsb: Boolean): IndexResult {

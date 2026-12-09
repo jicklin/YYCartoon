@@ -36,6 +36,8 @@ import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
     private lateinit var preferences: SharedPreferences
+    private lateinit var homePig: ImageView
+    private lateinit var homeGreeting: TextView
     private lateinit var dailyProgressBar: ProgressBar
     private lateinit var dailyProgressText: TextView
     private lateinit var statusText: TextView
@@ -57,8 +59,10 @@ class MainActivity : AppCompatActivity() {
     private var loadingVideos = false
     private lateinit var watchHistory: WatchHistory
     private lateinit var posterLoader: PosterLoader
-    private var speechCoach: SpeechCoach? = null
-    private var speechReady = false
+    private val pigVoice by lazy { PigGreetingPlayer(this) }
+    private val homeGreetings = PigGreetings(PigGreeting.HOME_WELCOME, PigGreeting.HOME_WAVE)
+    private var pendingWelcome: PigGreeting? = null
+    private var welcomeActive = false
     private val dailyRefreshHandler = Handler(Looper.getMainLooper())
     private val dailyRefresh = Runnable {
         updateUi()
@@ -75,18 +79,12 @@ class MainActivity : AppCompatActivity() {
         restoreState(savedInstanceState)
         setupListeners()
         updateUi()
-        speechCoach = SpeechCoach(this) { ready ->
-            speechReady = ready
-            if (ready) {
-                speakWelcome()
-            } else {
-                Toast.makeText(this, R.string.tts_unavailable, Toast.LENGTH_LONG).show()
-            }
-        }
         maybeLoadSavedFolder()
     }
 
     private fun bindViews() {
+        homePig = findViewById(R.id.homePig)
+        homeGreeting = findViewById(R.id.homeGreeting)
         dailyProgressBar = findViewById(R.id.dailyProgressBar)
         dailyProgressText = findViewById(R.id.dailyProgressText)
         statusText = findViewById(R.id.statusText)
@@ -319,7 +317,7 @@ class MainActivity : AppCompatActivity() {
             .putString(STATE_SELECTED_SHOW, selectedShow)
             .putString(STATE_SELECTED_SEASON, selectedSeason)
             .apply()
-        speechCoach?.stop()
+        pigVoice.stop()
         val intent = Intent(this, PlayerActivity::class.java)
             .putParcelableArrayListExtra(EXTRA_PLAYLIST, ArrayList(playlist))
         startActivityForResult(intent, REQUEST_PLAY_VIDEO)
@@ -343,7 +341,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun findContinueVideo(): VideoItem? {
         val lastVideo = watchHistory.getLastPlayedVideo() ?: return null
-        val episodes = VideoLibrary.episodesFor(videos, lastVideo.showName)
+        val episodes = VideoLibrary.seriesEpisodesFor(videos, lastVideo.showName)
         val exactVideo = episodes.firstOrNull { it.uri == lastVideo.uri } ?: return null
         if (watchHistory.getSavedPosition(exactVideo) > 0) return exactVideo
         if (!watchHistory.isWatched(exactVideo)) return exactVideo
@@ -957,9 +955,12 @@ class MainActivity : AppCompatActivity() {
             .joinToString("") { byte -> "%02x".format(byte) }
     }
 
-    private fun speakWelcome() {
-        if (!speechReady) return
-        speechCoach?.speak(getString(R.string.speak_welcome))
+    private fun greetIfVisible() {
+        if (!welcomeActive || !hasWindowFocus()) return
+        val greeting = pendingWelcome ?: return
+        pendingWelcome = null
+        homePig.wavePig()
+        pigVoice.play(greeting)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -970,14 +971,33 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        val greeting = homeGreetings.next()
+        pendingWelcome = greeting
+        homeGreeting.setText(greeting.text)
         updateUi()
         scheduleNextDayRefresh()
-        if (speechReady) speakWelcome()
     }
 
     override fun onResume() {
         super.onResume()
         updateUi()
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        welcomeActive = true
+        greetIfVisible()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) greetIfVisible()
+    }
+
+    override fun onPause() {
+        welcomeActive = false
+        pigVoice.stop()
+        super.onPause()
     }
 
     private fun scheduleNextDayRefresh() {
@@ -1002,7 +1022,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         posterLoader.shutdown()
-        speechCoach?.shutdown()
         super.onDestroy()
     }
 
